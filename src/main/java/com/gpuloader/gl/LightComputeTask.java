@@ -1,6 +1,7 @@
 package com.gpuloader.gl;
 
 import com.gpuloader.core.GPUTask;
+import com.gpuloader.core.LightBatchManager;
 import com.mojang.logging.LogUtils;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
@@ -14,12 +15,14 @@ import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * GPU Compute Shader を用いてチャンク内のブロック光・空光を一括伝播するタスク。
+ * GPU Compute Shader を用いて複数チャンク内のブロック光・空光を一括伝播するタスク。
  * セル・オートマトン（Jacobi反復法）により、CPUのBFSキュー処理を完全にGPUへオフロードします。
  */
-public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
+public class LightComputeTask extends GPUTask<List<LightComputeTask.LightResult>> {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     public static class LightResult {
@@ -32,12 +35,14 @@ public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
         }
     }
 
-    private final int[] blockData;
+    private final List<LightBatchManager.LightRequest> requests;
+    private final int chunkCount;
     private final int sectionCount;
     private final int height;
     private final int gridX = 18;
     private final int gridZ = 18;
     private final int gridY;
+    private final int voxelsPerChunk;
     private final int totalVoxels;
 
     // Static GPU resource cache
@@ -45,6 +50,7 @@ public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
     private static int locGridX = -1;
     private static int locGridY = -1;
     private static int locGridZ = -1;
+    private static int locChunkCount = -1;
     private static int locPassType = -1;
 
     private static int blockDataSsbo = -1;
@@ -54,12 +60,22 @@ public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
 
     private static ByteBuffer readbackBuffer = null;
 
-    public LightComputeTask(int[] blockData, int sectionCount) {
-        this.blockData = blockData;
-        this.sectionCount = sectionCount;
-        this.height = sectionCount * 16;
+    public LightComputeTask(List<LightBatchManager.LightRequest> requests) {
+        this.requests = requests;
+        this.chunkCount = requests.size();
+
+        // バッチ内の最大セクション数を基準とする（大半は24）
+        int maxSections = 16;
+        for (LightBatchManager.LightRequest req : requests) {
+            if (req.sectionCount > maxSections) {
+                maxSections = req.sectionCount;
+            }
+        }
+        this.sectionCount = maxSections;
+        this.height = maxSections * 16;
         this.gridY = this.height + 2;
-        this.totalVoxels = gridX * gridZ * gridY;
+        this.voxelsPerChunk = gridX * gridZ * gridY;
+        this.totalVoxels = voxelsPerChunk * chunkCount;
     }
 
     private static synchronized void initShader() {
@@ -77,6 +93,7 @@ public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
                 locGridX = GL20.glGetUniformLocation(program, "grid_x");
                 locGridY = GL20.glGetUniformLocation(program, "grid_y");
                 locGridZ = GL20.glGetUniformLocation(program, "grid_z");
+                locChunkCount = GL20.glGetUniformLocation(program, "chunk_count");
                 locPassType = GL20.glGetUniformLocation(program, "pass_type");
                 LOGGER.info("[GPU Light] Compute shader initialized successfully. Program: {}", program);
             } else {
@@ -125,6 +142,11 @@ public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
             return;
         }
 
+        if (chunkCount == 0) {
+            result.complete(new ArrayList<>());
+            return;
+        }
+
         initShader();
         if (program == -1) {
             result.completeExceptionally(new IllegalStateException("Light compute shader not compiled"));
@@ -133,9 +155,17 @@ public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
 
         ensureBuffers(totalVoxels);
 
-        // Upload block data
+        // Upload combined block data for all chunks in the batch
         IntBuffer uploadBuffer = BufferUtils.createIntBuffer(totalVoxels);
-        uploadBuffer.put(blockData, 0, totalVoxels);
+        for (int c = 0; c < chunkCount; c++) {
+            int[] chunkData = requests.get(c).blockData;
+            int copyLen = Math.min(chunkData.length, voxelsPerChunk);
+            uploadBuffer.put(chunkData, 0, copyLen);
+            // 余剰があればゼロ埋め
+            for (int pad = copyLen; pad < voxelsPerChunk; pad++) {
+                uploadBuffer.put(0);
+            }
+        }
         uploadBuffer.flip();
 
         GL15.glBindBuffer(GL43.GL_SHADER_STORAGE_BUFFER, blockDataSsbo);
@@ -145,11 +175,13 @@ public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
         GL20.glUniform1i(locGridX, gridX);
         GL20.glUniform1i(locGridY, gridY);
         GL20.glUniform1i(locGridZ, gridZ);
+        GL20.glUniform1i(locChunkCount, chunkCount);
 
         // Workgroup dispatch sizes: local_size is (8, 4, 8)
         int wx = (gridX + 7) / 8; // 3
         int wy = (gridY + 3) / 4; // ~97
-        int wz = (gridZ + 7) / 8; // 3
+        int totalZ = gridZ * chunkCount;
+        int wz = (totalZ + 7) / 8;
 
         // Bind BlockData to binding 0
         GL30.glBindBufferBase(GL43.GL_SHADER_STORAGE_BUFFER, 0, blockDataSsbo);
@@ -185,7 +217,12 @@ public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
         readbackBuffer.clear();
         GL15.glGetBufferSubData(GL43.GL_SHADER_STORAGE_BUFFER, 0, readbackBuffer);
         IntBuffer blockLightInts = readbackBuffer.asIntBuffer();
-        byte[][] blockSections = extractSections(blockLightInts);
+
+        byte[][][] batchBlockSections = new byte[chunkCount][][];
+        for (int c = 0; c < chunkCount; c++) {
+            int chunkOffset = c * voxelsPerChunk;
+            batchBlockSections[c] = extractSections(blockLightInts, chunkOffset, requests.get(c).sectionCount);
+        }
 
         // ==========================================
         // 2. Sky Light Computation
@@ -218,22 +255,32 @@ public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
         readbackBuffer.clear();
         GL15.glGetBufferSubData(GL43.GL_SHADER_STORAGE_BUFFER, 0, readbackBuffer);
         IntBuffer skyLightInts = readbackBuffer.asIntBuffer();
-        byte[][] skySections = extractSections(skyLightInts);
+
+        byte[][][] batchSkySections = new byte[chunkCount][][];
+        for (int c = 0; c < chunkCount; c++) {
+            int chunkOffset = c * voxelsPerChunk;
+            batchSkySections[c] = extractSections(skyLightInts, chunkOffset, requests.get(c).sectionCount);
+        }
 
         GL15.glBindBuffer(GL43.GL_SHADER_STORAGE_BUFFER, 0);
         GL20.glUseProgram(0);
 
-        result.complete(new LightResult(blockSections, skySections));
+        List<LightResult> results = new ArrayList<>(chunkCount);
+        for (int c = 0; c < chunkCount; c++) {
+            results.add(new LightResult(batchBlockSections[c], batchSkySections[c]));
+        }
+
+        result.complete(results);
     }
 
     /**
      * GPUで計算されたグリッド (18x(height+2)x18) から、
      * チャンク内部 (16xheightx16) のボクセルを取り出してバニラの DataLayer 形式 (各セクション 2048 バイト) にパックする。
      */
-    private byte[][] extractSections(IntBuffer lightInts) {
-        byte[][] sections = new byte[sectionCount][2048];
+    private byte[][] extractSections(IntBuffer lightInts, int chunkOffset, int chunkSections) {
+        byte[][] sections = new byte[chunkSections][2048];
 
-        for (int s = 0; s < sectionCount; s++) {
+        for (int s = 0; s < chunkSections; s++) {
             byte[] sectionData = sections[s];
             int sectionBaseY = s * 16;
 
@@ -246,7 +293,7 @@ public class LightComputeTask extends GPUTask<LightComputeTask.LightResult> {
 
                     for (int x = 0; x < 16; x++) {
                         int paddedX = x + 1;
-                        int voxelIdx = (paddedY * gridX * gridZ) + (paddedZ * gridX) + paddedX;
+                        int voxelIdx = chunkOffset + (paddedY * gridX * gridZ) + (paddedZ * gridX) + paddedX;
                         int lightLevel = lightInts.get(voxelIdx) & 0x0F;
 
                         // Vanilla DataLayer packing:

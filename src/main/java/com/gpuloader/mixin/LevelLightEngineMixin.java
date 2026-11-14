@@ -8,10 +8,8 @@ import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LightChunk;
 import net.minecraft.world.level.chunk.LightChunkGetter;
 import net.minecraft.world.level.lighting.LevelLightEngine;
-import net.minecraft.world.level.lighting.LightEngine;
-import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -19,24 +17,23 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(LevelLightEngine.class)
 public abstract class LevelLightEngineMixin {
 
-    @Shadow
-    @Final
-    private LightEngine<?, ?> blockEngine;
+    @Unique
+    private LightChunkGetter gpu_chunkSource;
 
-    @Inject(method = "propagateLightSources", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "<init>", at = @At("RETURN"))
+    private void onInit(LightChunkGetter chunkSource, boolean hasBlockLight, boolean hasSkyLight, CallbackInfo ci) {
+        this.gpu_chunkSource = chunkSource;
+    }
+
+    @Inject(method = {"propagateLightSources", "m_142519_"}, at = @At("HEAD"), cancellable = true)
     private void onPropagateLightSources(ChunkPos pos, CallbackInfo ci) {
-        if (Config.gpuLighting && GLShaderManager.isSupported() && this.blockEngine != null) {
-            LightChunkGetter chunkSource = ((LightEngineAccessor) this.blockEngine).getChunkSource();
+        if (Config.gpuLighting && GLShaderManager.isSupported()) {
+            LightChunkGetter chunkSource = this.gpu_chunkSource;
             if (chunkSource != null) {
-                LightChunk lightChunk = chunkSource.getChunkForLighting(pos.x, pos.z);
-                if (lightChunk instanceof ChunkAccess chunk) {
-                    boolean handled = LightBatchManager.processChunkSynchronous(
-                            (LevelLightEngine) (Object) this,
-                            chunk
-                    );
-                    if (handled) {
-                        ci.cancel(); // バニラの重い CPU BFS をキャンセル
-                    }
+                boolean handled = LightBatchManager.processChunkBatch(
+                        (LevelLightEngine) (Object) this, pos, chunkSource);
+                if (handled) {
+                    ci.cancel(); // バニラの重い CPU BFS をキャンセル
                 }
             }
         }

@@ -205,5 +205,11 @@ publishing {
 }
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8' // Use the UTF-8 charset for Java compilation
-    options.compilerArgs << "-AoutRefMapFile=${projectDir}/build/resources/main/gpuloader.refmap.json"
+
+    // Java 16+ でMixin APが正常に動作するためのカプセル化解除オプション
+    options.fork = true
+    options.forkOptions.jvmArgs += [
+        '--add-opens', 'jdk.compiler/com.sun.tools.javac.code=ALL-UNNAMED',
+        '--add-opens', 'jdk.compiler/com.sun.tools.javac.comp=ALL-UNNAMED'
+    ]
 }

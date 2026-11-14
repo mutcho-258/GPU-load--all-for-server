@@ -2,7 +2,7 @@
   "required": true,
   "minVersion": "0.8",
   "package": "com.gpuloader.mixin",
-  "refMap": "gpuloader.refmap.json",
+  "refmap": "gpuloader.refmap.json",
   "compatibilityLevel": "JAVA_17",
   "mixins": [
     "MobMixin",
@@ -10,8 +10,7 @@
     "NoiseChunkMixin",
     "NoiseInterpolatorMixin",
     "MultiNoiseBiomeSourceMixin",
-    "LevelLightEngineMixin",
-    "LightEngineAccessor"
+    "LevelLightEngineMixin"
   ],
   "client": [
     "SectionRenderMixin",

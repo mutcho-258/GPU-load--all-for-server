@@ -24,6 +24,25 @@ public class ServerLibExtractor {
      * @return true if any library was extracted (meaning the server needs a restart).
      */
     public static boolean extractLibs() {
+        // すでにクラスパス/モジュールパスに LWJGL が存在している場合 (開発環境や既に設定済みの環境) は展開不要
+        try {
+            Class.forName("org.lwjgl.system.Platform");
+            Path modsDir = FMLPaths.MODSDIR.get();
+            for (String libName : SERVER_LIBS) {
+                Path targetFile = modsDir.resolve(libName);
+                if (Files.exists(targetFile)) {
+                    try {
+                        Files.delete(targetFile);
+                        LOGGER.info("[GPU Loader] Removed redundant server library to prevent JPMS split-package conflict: {}", libName);
+                    } catch (Exception ignored) {}
+                }
+            }
+            LOGGER.info("[GPU Loader] LWJGL is already available on classpath/modulepath. Skipping extraction.");
+            return false;
+        } catch (ClassNotFoundException ignored) {
+            // 未存在の場合のみ展開処理へ進む
+        }
+
         boolean extractedAny = false;
         Path modsDir = FMLPaths.MODSDIR.get();
 

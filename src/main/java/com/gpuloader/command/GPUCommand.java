@@ -55,8 +55,8 @@ public class GPUCommand {
                 .executes(context -> {
                     context.getSource().sendSuccess(() -> Component.literal("§6[GPU Loader] §fLogging diagnostic scan to console..."), false);
                     LOGGER.info("=== [GPU Loader] DIAGNOSTIC DUMP ===");
-                    LOGGER.info("Light Status: {}, GPU Chunks: {}, Fallback Chunks: {}, Last Reason: {}",
-                            LightBatchManager.lastStatus, LightBatchManager.totalGpuChunks,
+                    LOGGER.info("Light Status: {}, GPU Chunks: {}, GPU Batches: {}, Fallback Chunks: {}, Last Reason: {}",
+                            LightBatchManager.lastStatus, LightBatchManager.totalGpuChunks, LightBatchManager.totalGpuBatches,
                             LightBatchManager.totalFallbackChunks, LightBatchManager.lastFallbackReason);
                     LOGGER.info("Noise GPU Chunks: {}, Fallback Est: {}, Unhandled Types: {}",
                             NoiseComputeTask.getTerrainTotalChunks(), NoiseBatchManager.getCpuFallbackChunkEstimate(),
@@ -91,8 +91,8 @@ public class GPUCommand {
         }
         double lightAvg = LightBatchManager.totalGpuChunks == 0 ? 0 : (double) LightBatchManager.totalGpuTimeMs / LightBatchManager.totalGpuChunks;
         source.sendSuccess(() -> Component.literal("§e1. 光源伝播 (Light): " + lightState), false);
-        source.sendSuccess(() -> Component.literal(String.format("   §7GPU: §a%d§7 チャンク (平均 §b%.2f§7 ms) | CPUフォールバック: §c%d§7 チャンク",
-                LightBatchManager.totalGpuChunks, lightAvg, LightBatchManager.totalFallbackChunks)), false);
+        source.sendSuccess(() -> Component.literal(String.format("   §7GPU: §a%d§7 チャンク (§b%d§7 バッチ, 平均 §b%.2f§7 ms) | CPUフォールバック: §c%d§7 チャンク",
+                LightBatchManager.totalGpuChunks, LightBatchManager.totalGpuBatches, lightAvg, LightBatchManager.totalFallbackChunks)), false);
         if (!"なし".equals(LightBatchManager.lastFallbackReason)) {
             source.sendSuccess(() -> Component.literal("   §c直近のフォールバック理由: §e" + LightBatchManager.lastFallbackReason), false);
         }
@@ -138,6 +138,7 @@ public class GPUCommand {
         source.sendSuccess(() -> Component.literal("§7直近ステータス: §f" + LightBatchManager.lastStatus), false);
         source.sendSuccess(() -> Component.literal("§7直近GPU処理時間: §b" + String.format("%.2f ms", LightBatchManager.lastGpuElapsedMs)), false);
         source.sendSuccess(() -> Component.literal("§7累計GPU成功チャンク数: §a" + LightBatchManager.totalGpuChunks), false);
+        source.sendSuccess(() -> Component.literal("§7累計GPUバッチ数: §a" + LightBatchManager.totalGpuBatches), false);
         source.sendSuccess(() -> Component.literal("§7累計CPUフォールバック数: §c" + LightBatchManager.totalFallbackChunks), false);
         source.sendSuccess(() -> Component.literal("§7直近フォールバック理由: §e" + LightBatchManager.lastFallbackReason), false);
     }

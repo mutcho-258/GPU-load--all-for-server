@@ -31,6 +31,7 @@ public class Config {
         public static final ForgeConfigSpec.DoubleValue AI_DANGER_RANGE;
         public static final ForgeConfigSpec.DoubleValue AI_GPU_BLEND_FACTOR;
         public static final ForgeConfigSpec.BooleanValue ENABLE_GPU_LIGHTING;
+        public static final ForgeConfigSpec.IntValue LIGHTING_BATCH_SIZE;
 
         static {
                 // ---- Client Side Settings ----
@@ -116,6 +117,10 @@ public class Config {
                 ENABLE_GPU_LIGHTING = SERVER_BUILDER
                                 .comment("Enable GPU-accelerated light propagation for chunk loading and generation.")
                                 .define("enableGpuLighting", true);
+
+                LIGHTING_BATCH_SIZE = SERVER_BUILDER
+                                .comment("Number of chunks to batch for GPU light propagation. Range: 1-32")
+                                .defineInRange("lightingBatchSize", 8, 1, 32);
                 SERVER_BUILDER.pop();
         }
 
@@ -136,6 +141,7 @@ public class Config {
         public static boolean useSharedContext = true;
         public static boolean gpuAi = true;
         public static boolean gpuLighting = true;
+        public static int lightBatchSize = 8;
         public static int aiUpdateBatch = 20;
         public static int aiComputeInterval = 2;
         public static double aiPoiRange = 16.0;
@@ -159,6 +165,7 @@ public class Config {
                         useSharedContext = USE_SHARED_CONTEXT.get();
                         gpuAi = ENABLE_GPU_AI.get();
                         gpuLighting = ENABLE_GPU_LIGHTING.get();
+                        lightBatchSize = LIGHTING_BATCH_SIZE.get();
                         aiUpdateBatch = AI_UPDATE_BATCH_SIZE.get();
                         aiComputeInterval = Math.max(1, Math.min(5, AI_COMPUTE_INTERVAL_TICKS.get()));
                         aiPoiRange = AI_POI_RANGE.get();

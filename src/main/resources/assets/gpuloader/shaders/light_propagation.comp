@@ -9,6 +9,7 @@ layout(local_size_x = 8, local_size_y = 4, local_size_z = 8) in;
 uniform int grid_x; // 18
 uniform int grid_y; // 386
 uniform int grid_z; // 18
+uniform int chunk_count; // Number of chunks batched in this dispatch
 
 // Pass type:
 // 0: Init Block Light (copy emission to light_out)
@@ -32,56 +33,61 @@ layout(std430, binding = 2) writeonly buffer LightOut {
     uint light_out[];
 };
 
-int getIndex(int x, int y, int z) {
-    return (y * grid_x * grid_z) + (z * grid_x) + x;
+int getIndex(int chunk_id, int x, int y, int z) {
+    int chunk_stride = grid_x * grid_y * grid_z;
+    return (chunk_id * chunk_stride) + (y * grid_x * grid_z) + (z * grid_x) + x;
 }
 
-void getBlockInfo(int x, int y, int z, out uint opacity, out uint emission) {
+void getBlockInfo(int chunk_id, int x, int y, int z, out uint opacity, out uint emission) {
     if (x < 0 || x >= grid_x || y < 0 || y >= grid_y || z < 0 || z >= grid_z) {
         opacity = 15u;
         emission = 0u;
         return;
     }
-    int idx = getIndex(x, y, z);
+    int idx = getIndex(chunk_id, x, y, z);
     uint val = block_data[idx];
     opacity = (val >> 16) & 0xFFFFu;
     emission = val & 0xFFFFu;
 }
 
-uint getLight(int x, int y, int z) {
+uint getLight(int chunk_id, int x, int y, int z) {
     if (x < 0 || x >= grid_x || y < 0 || y >= grid_y || z < 0 || z >= grid_z) {
         return 0u;
     }
-    int idx = getIndex(x, y, z);
+    int idx = getIndex(chunk_id, x, y, z);
     return light_in[idx];
 }
 
 void main() {
-    ivec3 pos = ivec3(gl_GlobalInvocationID);
-    if (pos.x >= grid_x || pos.y >= grid_y || pos.z >= grid_z) return;
+    int chunk_id = int(gl_GlobalInvocationID.z) / grid_z;
+    int z = int(gl_GlobalInvocationID.z) % grid_z;
+    int x = int(gl_GlobalInvocationID.x);
+    int y = int(gl_GlobalInvocationID.y);
 
-    int idx = getIndex(pos.x, pos.y, pos.z);
+    if (x >= grid_x || y >= grid_y || chunk_id >= chunk_count) return;
+
+    int idx = getIndex(chunk_id, x, y, z);
 
     if (pass_type == 0) {
         // Init Block Light: place light source emission
         uint opacity, emission;
-        getBlockInfo(pos.x, pos.y, pos.z, opacity, emission);
+        getBlockInfo(chunk_id, x, y, z, opacity, emission);
         light_out[idx] = emission;
     } 
     else if (pass_type == 1) {
         // Spread Block Light (Jacobi iteration step)
         uint opacity, emission;
-        getBlockInfo(pos.x, pos.y, pos.z, opacity, emission);
+        getBlockInfo(chunk_id, x, y, z, opacity, emission);
 
-        uint curLight = getLight(pos.x, pos.y, pos.z);
+        uint curLight = getLight(chunk_id, x, y, z);
         
         // Find maximum light among 6 neighbors
-        uint lPX = getLight(pos.x + 1, pos.y, pos.z);
-        uint lNX = getLight(pos.x - 1, pos.y, pos.z);
-        uint lPY = getLight(pos.x, pos.y + 1, pos.z);
-        uint lNY = getLight(pos.x, pos.y - 1, pos.z);
-        uint lPZ = getLight(pos.x, pos.y, pos.z + 1);
-        uint lNZ = getLight(pos.x, pos.y, pos.z - 1);
+        uint lPX = getLight(chunk_id, x + 1, y, z);
+        uint lNX = getLight(chunk_id, x - 1, y, z);
+        uint lPY = getLight(chunk_id, x, y + 1, z);
+        uint lNY = getLight(chunk_id, x, y - 1, z);
+        uint lPZ = getLight(chunk_id, x, y, z + 1);
+        uint lNZ = getLight(chunk_id, x, y, z - 1);
 
         uint maxNeighbor = max(max(max(lPX, lNX), max(lPY, lNY)), max(lPZ, lNZ));
 
@@ -96,15 +102,15 @@ void main() {
     else if (pass_type == 2) {
         // Init Sky Light: vertical sunlight down from sky
         // Run once per (x, z) column on y == 0
-        if (pos.y == 0) {
+        if (y == 0) {
             uint sun = 15u;
-            for (int y = grid_y - 1; y >= 0; --y) {
+            for (int cy = grid_y - 1; cy >= 0; --cy) {
                 uint op, em;
-                getBlockInfo(pos.x, y, pos.z, op, em);
+                getBlockInfo(chunk_id, x, cy, z, op, em);
                 if (op > 0u) {
                     sun = 0u; // Direct sunlight blocked
                 }
-                int yIdx = getIndex(pos.x, y, pos.z);
+                int yIdx = getIndex(chunk_id, x, cy, z);
                 light_out[yIdx] = sun;
             }
         }
@@ -112,19 +118,19 @@ void main() {
     else if (pass_type == 3) {
         // Spread Sky Light (Jacobi iteration step)
         uint opacity, emission;
-        getBlockInfo(pos.x, pos.y, pos.z, opacity, emission);
+        getBlockInfo(chunk_id, x, y, z, opacity, emission);
 
-        uint curLight = getLight(pos.x, pos.y, pos.z);
+        uint curLight = getLight(chunk_id, x, y, z);
 
         // Sunlight directly from above doesn't decay if opacity is 0
-        uint lPY = getLight(pos.x, pos.y + 1, pos.z);
+        uint lPY = getLight(chunk_id, x, y + 1, z);
         uint directSun = (lPY == 15u && opacity == 0u) ? 15u : 0u;
 
-        uint lPX = getLight(pos.x + 1, pos.y, pos.z);
-        uint lNX = getLight(pos.x - 1, pos.y, pos.z);
-        uint lNY = getLight(pos.x, pos.y - 1, pos.z);
-        uint lPZ = getLight(pos.x, pos.y, pos.z + 1);
-        uint lNZ = getLight(pos.x, pos.y, pos.z - 1);
+        uint lPX = getLight(chunk_id, x + 1, y, z);
+        uint lNX = getLight(chunk_id, x - 1, y, z);
+        uint lNY = getLight(chunk_id, x, y - 1, z);
+        uint lPZ = getLight(chunk_id, x, y, z + 1);
+        uint lNZ = getLight(chunk_id, x, y, z - 1);
 
         uint maxNeighbor = max(max(max(lPX, lNX), max(lPY, lNY)), max(lPZ, lNZ));
         uint attenuation = max(1u, opacity);
